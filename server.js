@@ -5,6 +5,9 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// In-memory store — AI kita running list
+const issueStore = [];
+
 // ── Similarity helpers ──────────────────────────────────────────────
 function normalize(str) {
   return (str || '').toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
@@ -12,7 +15,7 @@ function normalize(str) {
 
 function tokenize(str) {
   const stopwords = new Set(['the','a','an','is','are','was','were','has','have','been','be',
-    'to','of','and','in','on','at','it','this','that','for','with','not','do','does','did']);
+    'to','of','and','in','on','at','it','this','that','for','with','not','do','does','did','has']);
   return normalize(str).split(' ').filter(w => w.length > 1 && !stopwords.has(w));
 }
 
@@ -51,62 +54,65 @@ function combinedScore(newTitle, newDesc, existingTitle, existingDesc) {
   return titleScore * 0.7 + descScore * 0.3;
 }
 
-// ── POST /check-duplicate ───────────────────────────────────────────
+// ── POST /raise-issue ────────────────────────────────────────────────
+// Mendix calls this every time user tries to create an issue.
+// Server checks against its own memory — no DB retrieve needed!
 //
-// Request body (from Mendix):
+// Request:
 // {
-//   "newIssue": {
-//     "title": "Fan wings broken",
-//     "description": "The wings are not working"
-//   },
-//   "existingIssues": [
-//     { "id": "1", "title": "Fan wings are broken", "description": "Wings not working" },
-//     { "id": "2", "title": "Motor overheating", "description": "Motor gets too hot" }
-//   ],
-//   "threshold": 0.45   // optional, default 0.45
+//   "title": "fan blade broken",
+//   "description": "the blade is not working"
 // }
 //
-// Response to Mendix:
+// Response:
 // {
-//   "isDuplicate": true,
-//   "similarityScore": 0.82,
-//   "matchedIssueId": "1",
-//   "matchedIssueTitle": "Fan wings are broken",
-//   "message": "This issue has already been raised (#1: Fan wings are broken)"
+//   "isDuplicate": true/false,
+//   "similarityScore": 0.95,
+//   "matchedIssueId": "abc123",
+//   "matchedIssueTitle": "fan blade broken",
+//   "message": "This issue has already been raised (#1: fan blade broken)"
 // }
 
-app.post('/check-duplicate', (req, res) => {
-  const { newIssue, existingIssues, threshold } = req.body;
+app.post('/raise-issue', (req, res) => {
+  const { title, description } = req.body;
 
-  // Validate input
-  if (!newIssue || !newIssue.title) {
-    return res.status(400).json({ error: 'newIssue.title is required' });
-  }
-  if (!Array.isArray(existingIssues) || existingIssues.length === 0) {
-    return res.json({ isDuplicate: false, similarityScore: 0, matchedIssueId: null, matchedIssueTitle: null, message: null });
+  if (!title) {
+    return res.status(400).json({ error: 'title is required' });
   }
 
-  const THRESHOLD = threshold || 0.45;
+  const THRESHOLD = 0.45;
   let bestMatch = null;
   let bestScore = 0;
 
-  for (const existing of existingIssues) {
-    const score = combinedScore(newIssue.title, newIssue.description, existing.title, existing.description);
+  // Compare against ALL issues in memory
+  for (const existing of issueStore) {
+    const score = combinedScore(title, description, existing.title, existing.description);
     if (score > bestScore) {
       bestScore = score;
       bestMatch = existing;
     }
   }
 
+  // Duplicate found!
   if (bestScore >= THRESHOLD && bestMatch) {
     return res.json({
       isDuplicate: true,
       similarityScore: Math.round(bestScore * 100) / 100,
       matchedIssueId: bestMatch.id,
       matchedIssueTitle: bestMatch.title,
-      message: `This issue has already been raised (#${bestMatch.id}: ${bestMatch.title})`
+      message: `This issue has already been raised (#${bestMatch.issueNumber}: ${bestMatch.title})`
     });
   }
+
+  // Not duplicate — add to memory store
+  const newIssue = {
+    id: Date.now().toString(),
+    issueNumber: issueStore.length + 1,
+    title,
+    description: description || '',
+    createdAt: new Date().toISOString()
+  };
+  issueStore.push(newIssue);
 
   return res.json({
     isDuplicate: false,
@@ -117,8 +123,19 @@ app.post('/check-duplicate', (req, res) => {
   });
 });
 
+// ── GET /issues — see all stored issues (debug)
+app.get('/issues', (req, res) => {
+  res.json({ count: issueStore.length, issues: issueStore });
+});
+
+// ── DELETE /reset — clear all issues (for testing)
+app.delete('/reset', (req, res) => {
+  issueStore.length = 0;
+  res.json({ message: 'All issues cleared' });
+});
+
 // Health check
-app.get('/health', (req, res) => res.json({ status: 'ok' }));
+app.get('/health', (req, res) => res.json({ status: 'ok', issueCount: issueStore.length }));
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`Duplicate checker running on port ${PORT}`));

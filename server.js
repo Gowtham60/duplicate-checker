@@ -48,10 +48,25 @@ function combinedScore(newTitle, newDesc, existingTitle, existingDesc) {
     jaccardSimilarity(newTitle, existingTitle),
     bigramSimilarity(newTitle, existingTitle)
   );
-  const descScore = (newDesc && existingDesc)
-    ? Math.max(jaccardSimilarity(newDesc, existingDesc), bigramSimilarity(newDesc, existingDesc))
-    : 0.3;
-  return titleScore * 0.7 + descScore * 0.3;
+
+  // Description both empty → title alone decide
+  if (!newDesc && !existingDesc) {
+    return titleScore;
+  }
+
+  // One has description, other doesn't → not duplicate
+  if (!newDesc || !existingDesc) {
+    return titleScore * 0.4;
+  }
+
+  const descScore = Math.max(
+    jaccardSimilarity(newDesc, existingDesc),
+    bigramSimilarity(newDesc, existingDesc)
+  );
+
+  // Both title AND description must be similar for duplicate
+  // Title: 40%, Description: 60% — description matters more!
+  return titleScore * 0.4 + descScore * 0.6;
 }
 
 // ── POST /raise-issue ────────────────────────────────────────────────
